@@ -3,7 +3,7 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { toast } from "sonner";
 import {
     Dialog,
@@ -18,12 +18,12 @@ import {
     Layers,
     Egg,
     Bird,
-    CheckCircle2,
     Trash2,
     Plus,
-    Info,
-    Sparkles,
     TrendingUp,
+    AlertTriangle,
+    PackageCheck,
+    ClipboardList,
 } from "lucide-react";
 import { formatNumber } from "@/lib/utils";
 import LoadSpin from "@/components/load-spin";
@@ -33,6 +33,14 @@ interface EggRecord {
     date: string;
     boxes: number;
     cartons: number;
+    Extra?: number;
+    N1?: number;
+    N2?: number;
+    N3?: number;
+    N4?: number;
+    brokenEggs?: number;
+    lossEggs?: number;
+    notes?: string | null;
     chickenId?: string | null;
     chicken?: {
         id: string;
@@ -42,12 +50,69 @@ interface EggRecord {
     } | null;
 }
 
+interface SizeBucket {
+    Extra: number;
+    N1: number;
+    N2: number;
+    N3: number;
+    N4: number;
+    totalBoxes: number;
+}
+
+interface StockSummaryResponse {
+    month: string;
+    monthlyBySize: {
+        produced: SizeBucket;
+        purchased: SizeBucket;
+        sold: SizeBucket;
+        netMonth: SizeBucket;
+        unclassifiedBoxes: number;
+    };
+    wasteSummary: {
+        brokenEggs: number;
+        lossEggs: number;
+        totalWasteEggs: number;
+        totalWasteCartons: number;
+        totalWasteBoxes: number;
+        totalGoodEggs: number;
+        wastePercent: number;
+    };
+    dailyLog: Array<{
+        date: string;
+        produced: SizeBucket;
+        purchased: SizeBucket;
+        sold: SizeBucket;
+        netDay: SizeBucket;
+        unclassifiedBoxes: number;
+        goodEggs: number;
+        brokenEggs: number;
+        lossEggs: number;
+        totalWasteEggs: number;
+        wastePercent: number;
+    }>;
+}
+
+const SIZES: Array<{ key: "Extra" | "N1" | "N2" | "N3" | "N4"; label: string; short: string; badgeClass: string }> = [
+    { key: "Extra", label: "Extra", short: "Ex", badgeClass: "bg-amber-100 text-amber-900 border-amber-300" },
+    { key: "N1", label: "N° 1", short: "N1", badgeClass: "bg-orange-100 text-orange-900 border-orange-300" },
+    { key: "N2", label: "N° 2", short: "N2", badgeClass: "bg-yellow-100 text-yellow-900 border-yellow-300" },
+    { key: "N3", label: "N° 3", short: "N3", badgeClass: "bg-lime-100 text-lime-900 border-lime-300" },
+    { key: "N4", label: "N° 4", short: "N4", badgeClass: "bg-slate-100 text-slate-800 border-slate-300" },
+];
+
+function fmtBoxes(val: number): string {
+    if (!val) return "0";
+    return Number.isInteger(val) ? String(val) : Number(val.toFixed(2)).toString();
+}
+
 export default function EggLayingPage() {
     const [currentMonth, setCurrentMonth] = useState(new Date());
     const [days, setDays] = useState<(Date | null)[]>([]);
     const [eggRecords, setEggRecords] = useState<EggRecord[]>([]);
+    const [stockSummary, setStockSummary] = useState<StockSummaryResponse | null>(null);
     const [chickens, setChickens] = useState<any[]>([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [stockView, setStockView] = useState<"net" | "produced">("net");
 
     const activeLots = useMemo(() => {
         return chickens.filter((c) => c.hasArrived !== false);
@@ -58,11 +123,28 @@ export default function EggLayingPage() {
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [selectedDate, setSelectedDate] = useState<Date | null>(null);
     const [selectedChickenId, setSelectedChickenId] = useState<string>("");
+    const [inputMode, setInputMode] = useState<"bySize" | "general">("bySize");
+
+    // General boxes + cartons inputs
     const [boxesInput, setBoxesInput] = useState<number | "">(0);
     const [cartonsInput, setCartonsInput] = useState<number | "">(0);
+
+    // Per-size boxes inputs
+    const [sizeInputs, setSizeInputs] = useState<Record<"Extra" | "N1" | "N2" | "N3" | "N4", string>>({
+        Extra: "",
+        N1: "",
+        N2: "",
+        N3: "",
+        N4: "",
+    });
+
+    // Broken & Loss inputs (in egg units)
+    const [brokenEggsInput, setBrokenEggsInput] = useState<string>("");
+    const [lossEggsInput, setLossEggsInput] = useState<string>("");
+    const [notesInput, setNotesInput] = useState<string>("");
+
     const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
 
-    // Format local date to YYYY-MM-DD
     const formatDateKey = (d: Date): string => {
         const year = d.getFullYear();
         const month = String(d.getMonth() + 1).padStart(2, "0");
@@ -103,27 +185,31 @@ export default function EggLayingPage() {
         setDays(calDays);
     }, [currentMonth]);
 
-    // Fetch month egg collection data
-    const fetchEggData = async () => {
+    // Fetch month egg collection data + stock summary
+    const fetchEggData = useCallback(async () => {
         try {
             setIsLoading(true);
             const year = currentMonth.getFullYear();
             const month = currentMonth.getMonth() + 1;
-            const res = await api.get(`/egg-laying/by-month/${year}/${month}`);
-            setEggRecords(res.data || []);
+            const [recordsRes, summaryRes] = await Promise.all([
+                api.get(`/egg-laying/by-month/${year}/${month}`),
+                api.get(`/egg-laying/stock-summary/${year}/${month}`),
+            ]);
+            setEggRecords(recordsRes.data || []);
+            setStockSummary(summaryRes.data || null);
         } catch (error) {
             console.error("Failed to fetch egg data:", error);
             toast.error("Error al cargar datos de postura");
         } finally {
             setIsLoading(false);
         }
-    };
+    }, [currentMonth]);
 
     useEffect(() => {
         fetchEggData();
-    }, [currentMonth]);
+    }, [fetchEggData]);
 
-    // Group records by date string: { "2026-11-25": [records...] }
+    // Group records by date string
     const recordsByDate = useMemo(() => {
         const map: { [key: string]: EggRecord[] } = {};
         for (const record of eggRecords) {
@@ -139,15 +225,23 @@ export default function EggLayingPage() {
     const monthlySummary = useMemo(() => {
         let totalBoxes = 0;
         let totalCartons = 0;
+        let brokenEggs = 0;
+        let lossEggs = 0;
 
         for (const r of eggRecords) {
             totalBoxes += Number(r.boxes) || 0;
             totalCartons += Number(r.cartons) || 0;
+            brokenEggs += Number(r.brokenEggs) || 0;
+            lossEggs += Number(r.lossEggs) || 0;
         }
 
-        // 12 bandejas = 1 cajón
         const totalEquivalentBoxes = totalBoxes + totalCartons / 12;
         const totalEggs = totalBoxes * 360 + totalCartons * 30;
+        const totalWasteEggs = brokenEggs + lossEggs;
+        const wastePercent =
+            totalEggs + totalWasteEggs > 0
+                ? (totalWasteEggs / (totalEggs + totalWasteEggs)) * 100
+                : 0;
         const daysWithRecords = Object.keys(recordsByDate).length;
         const avgBoxesPerDay =
             daysWithRecords > 0 ? totalEquivalentBoxes / daysWithRecords : 0;
@@ -157,6 +251,10 @@ export default function EggLayingPage() {
             totalCartons,
             totalEquivalentBoxes,
             totalEggs,
+            brokenEggs,
+            lossEggs,
+            totalWasteEggs,
+            wastePercent,
             daysWithRecords,
             avgBoxesPerDay,
         };
@@ -174,25 +272,94 @@ export default function EggLayingPage() {
             setBoxesInput(first.boxes);
             setCartonsInput(first.cartons);
             setSelectedChickenId(first.chickenId || "");
+
+            const ex = Number(first.Extra) || 0;
+            const n1 = Number(first.N1) || 0;
+            const n2 = Number(first.N2) || 0;
+            const n3 = Number(first.N3) || 0;
+            const n4 = Number(first.N4) || 0;
+            const hasSizes = ex + n1 + n2 + n3 + n4 > 0;
+
+            setSizeInputs({
+                Extra: ex ? String(ex) : "",
+                N1: n1 ? String(n1) : "",
+                N2: n2 ? String(n2) : "",
+                N3: n3 ? String(n3) : "",
+                N4: n4 ? String(n4) : "",
+            });
+            setBrokenEggsInput(first.brokenEggs ? String(first.brokenEggs) : "");
+            setLossEggsInput(first.lossEggs ? String(first.lossEggs) : "");
+            setNotesInput(first.notes || "");
+
+            // If existing record had only boxes/cartons without sizes, open in general mode so nothing gets wiped unexpectedly
+            setInputMode(hasSizes || (first.boxes === 0 && first.cartons === 0) ? "bySize" : "general");
         } else {
             setEditingRecordId(null);
             setBoxesInput(0);
             setCartonsInput(0);
-            // Default to first chicken lot if available
-            setSelectedChickenId(chickens.length > 0 ? chickens[0].id : "");
+            setSizeInputs({ Extra: "", N1: "", N2: "", N3: "", N4: "" });
+            setBrokenEggsInput("");
+            setLossEggsInput("");
+            setNotesInput("");
+            setInputMode("bySize");
+            setSelectedChickenId(activeLots.length > 0 ? activeLots[0].id : "");
         }
 
         setOpen(true);
     };
 
-    // Calculate real-time stats in the dialog
-    const modalBoxes = boxesInput === "" ? 0 : Number(boxesInput);
-    const modalCartons = cartonsInput === "" ? 0 : Number(cartonsInput);
-    // 12 bandejas = 1 cajón
-    const modalTotalBoxes = modalBoxes + modalCartons / 12;
-    const modalTotalEggs = modalBoxes * 360 + modalCartons * 30;
+    const handleOpenByDateStr = (dateStr: string) => {
+        const [y, m, d] = dateStr.split("-").map(Number);
+        if (!y || !m || !d) return;
+        handleDayClick(new Date(y, m - 1, d));
+    };
 
-    // Find selected chicken lot details
+    // Parsed size numbers
+    const parsedSizes = useMemo(() => {
+        const parse = (v: string) => {
+            const n = parseFloat(v.replace(",", "."));
+            return isNaN(n) || n < 0 ? 0 : n;
+        };
+        const Extra = parse(sizeInputs.Extra);
+        const N1 = parse(sizeInputs.N1);
+        const N2 = parse(sizeInputs.N2);
+        const N3 = parse(sizeInputs.N3);
+        const N4 = parse(sizeInputs.N4);
+        const sum = Extra + N1 + N2 + N3 + N4;
+        return { Extra, N1, N2, N3, N4, sum };
+    }, [sizeInputs]);
+
+    // Real-time totals in modal
+    const modalTotals = useMemo(() => {
+        let boxes = 0;
+        let cartons = 0;
+        let totalBoxes = 0;
+        let totalEggs = 0;
+
+        if (inputMode === "bySize") {
+            totalBoxes = parsedSizes.sum;
+            const totalCartonsCount = Math.round(totalBoxes * 12);
+            boxes = Math.floor(totalCartonsCount / 12);
+            cartons = totalCartonsCount % 12;
+            totalEggs = Math.round(totalBoxes * 360);
+        } else {
+            boxes = boxesInput === "" ? 0 : Math.max(0, Number(boxesInput));
+            cartons = cartonsInput === "" ? 0 : Math.max(0, Number(cartonsInput));
+            totalBoxes = boxes + cartons / 12;
+            totalEggs = boxes * 360 + cartons * 30;
+        }
+
+        const broken = Math.max(0, parseInt(brokenEggsInput, 10) || 0);
+        const loss = Math.max(0, parseInt(lossEggsInput, 10) || 0);
+        const totalWaste = broken + loss;
+        const wastePercent =
+            totalEggs + totalWaste > 0
+                ? (totalWaste / (totalEggs + totalWaste)) * 100
+                : 0;
+
+        return { boxes, cartons, totalBoxes, totalEggs, broken, loss, totalWaste, wastePercent };
+    }, [inputMode, parsedSizes, boxesInput, cartonsInput, brokenEggsInput, lossEggsInput]);
+
     const selectedChickenLot = useMemo(() => {
         return chickens.find((c) => c.id === selectedChickenId) || null;
     }, [chickens, selectedChickenId]);
@@ -204,31 +371,35 @@ export default function EggLayingPage() {
             0
         );
         const alive = Math.max(0, (selectedChickenLot.amount || 0) - deaths);
-        if (alive <= 0 || modalTotalEggs <= 0) return 0;
-        return Math.min(100, (modalTotalEggs / alive) * 100);
-    }, [selectedChickenLot, modalTotalEggs]);
+        if (alive <= 0 || modalTotals.totalEggs <= 0) return 0;
+        return Math.min(100, (modalTotals.totalEggs / alive) * 100);
+    }, [selectedChickenLot, modalTotals.totalEggs]);
 
     // Save record
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!selectedDate) return;
 
-        if (modalBoxes < 0 || modalCartons < 0) {
-            toast.error("Las cantidades no pueden ser negativas");
-            return;
-        }
-
         setIsSubmitting(true);
         try {
             const dateStr = formatDateKey(selectedDate);
             await api.post("/egg-laying", {
+                ...(editingRecordId ? { id: editingRecordId } : {}),
                 date: dateStr,
-                boxes: modalBoxes,
-                cartons: modalCartons,
+                boxes: modalTotals.boxes,
+                cartons: modalTotals.cartons,
+                Extra: inputMode === "bySize" ? parsedSizes.Extra : 0,
+                N1: inputMode === "bySize" ? parsedSizes.N1 : 0,
+                N2: inputMode === "bySize" ? parsedSizes.N2 : 0,
+                N3: inputMode === "bySize" ? parsedSizes.N3 : 0,
+                N4: inputMode === "bySize" ? parsedSizes.N4 : 0,
+                brokenEggs: modalTotals.broken,
+                lossEggs: modalTotals.loss,
+                notes: notesInput.trim() || undefined,
                 chickenId: selectedChickenId || undefined,
             });
 
-            toast.success("Recolección de huevos guardada exitosamente");
+            toast.success("Postura, stock por número y merma guardados");
             setOpen(false);
             fetchEggData();
         } catch (error: any) {
@@ -262,7 +433,6 @@ export default function EggLayingPage() {
         }
     };
 
-    // Month Navigation
     const prevMonth = () => {
         setCurrentMonth(
             new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1)
@@ -305,6 +475,11 @@ export default function EggLayingPage() {
 
     const weekDays = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 
+    const activeSizeBucket =
+        stockView === "net"
+            ? stockSummary?.monthlyBySize.netMonth
+            : stockSummary?.monthlyBySize.produced;
+
     return (
         <div className="space-y-6 max-w-6xl mx-auto pb-12">
             {/* Header */}
@@ -313,17 +488,17 @@ export default function EggLayingPage() {
                     <div className="flex items-center gap-2 mb-1">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
                             <Egg className="w-3 h-3 text-amber-600" />
-                            Control de Postura
+                            Control de Postura y Stock
                         </span>
                         <span className="text-xs text-slate-400">
                             1 Cajón = 12 Bandejas (360 huevos)
                         </span>
                     </div>
                     <h1 className="text-2xl sm:text-3xl font-['Playfair_Display'] font-semibold text-slate-900">
-                        Calendario Diario de Postura
+                        Postura, Stock por Número y Pérdidas
                     </h1>
                     <p className="text-xs text-slate-500 mt-0.5">
-                        Registrá día a día cajones y bandejas recolectados y vinculalos al lote correspondiente
+                        Registrá día a día los cajones de cada número (Extra, N°1 a N°4), controlá tu stock diario y medí huevos rotos y pérdida
                     </p>
                 </div>
 
@@ -338,35 +513,20 @@ export default function EggLayingPage() {
                 </div>
             </div>
 
-            {/* Monthly Financial / Productivity Metric Cards */}
+            {/* Monthly Productivity & Losses Metric Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="bg-white rounded-2xl border border-amber-200/90 p-4 shadow-sm relative overflow-hidden">
                     <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 to-orange-500" />
                     <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1 flex items-center gap-1">
                         <Layers className="w-3.5 h-3.5 text-amber-600" />
-                        Total en Cajones
+                        Postura del Mes
                     </p>
                     <p className="text-xl sm:text-2xl font-black text-slate-900">
                         {monthlySummary.totalEquivalentBoxes.toFixed(2)}{" "}
                         <span className="text-sm font-bold text-amber-600">cajones</span>
                     </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                        {formatNumber(monthlySummary.totalBoxes)} caj. enteros +{" "}
-                        {formatNumber(monthlySummary.totalCartons)} bandejas
-                    </p>
-                </div>
-
-                <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-sm">
-                    <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1 flex items-center gap-1">
-                        <Egg className="w-3.5 h-3.5 text-amber-600" />
-                        Total de Huevos
-                    </p>
-                    <p className="text-xl sm:text-2xl font-black text-slate-900">
-                        {formatNumber(monthlySummary.totalEggs)}{" "}
-                        <span className="text-xs font-medium text-slate-400">unidades</span>
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                        Equivalente a {(monthlySummary.totalEggs / 30).toFixed(0)} bandejas
+                        {formatNumber(monthlySummary.totalEggs)} huevos ({monthlySummary.totalBoxes}c · {monthlySummary.totalCartons}b)
                     </p>
                 </div>
 
@@ -377,10 +537,35 @@ export default function EggLayingPage() {
                     </p>
                     <p className="text-xl sm:text-2xl font-black text-emerald-700">
                         {monthlySummary.avgBoxesPerDay.toFixed(2)}{" "}
-                        <span className="text-xs font-medium text-slate-400">cajones / día</span>
+                        <span className="text-xs font-medium text-slate-400">caj. / día</span>
                     </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                         En {monthlySummary.daysWithRecords} días con recolección
+                    </p>
+                </div>
+
+                {/* NEW: Huevos Rotos y Pérdida Card */}
+                <div className="bg-white rounded-2xl border border-rose-200/90 p-4 shadow-sm relative overflow-hidden">
+                    <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-rose-400 to-red-500" />
+                    <div className="flex items-center justify-between mb-1">
+                        <p className="text-xs font-semibold text-rose-600 uppercase tracking-wider flex items-center gap-1">
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
+                            Rotos y Pérdida
+                        </p>
+                        {monthlySummary.totalWasteEggs > 0 && (
+                            <span className="text-[10px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded-md">
+                                {monthlySummary.wastePercent.toFixed(1)}%
+                            </span>
+                        )}
+                    </div>
+                    <p className="text-xl sm:text-2xl font-black text-rose-600">
+                        {formatNumber(monthlySummary.totalWasteEggs)}{" "}
+                        <span className="text-xs font-semibold text-rose-400">huevos</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                        {formatNumber(monthlySummary.brokenEggs)} rotos · {formatNumber(monthlySummary.lossEggs)} pérdida{" "}
+                        {monthlySummary.totalWasteEggs > 0 &&
+                            `(${(monthlySummary.totalWasteEggs / 30).toFixed(1)} maples)`}
                     </p>
                 </div>
 
@@ -398,6 +583,147 @@ export default function EggLayingPage() {
                     <p className="text-[11px] text-slate-500 mt-0.5">
                         {activeLots[0]?.supplier ? activeLots[0].supplier : "Plantel productivo"}
                     </p>
+                </div>
+            </div>
+
+            {/* NEW: Stock de Cajones por Número (Extra, N1, N2, N3, N4) */}
+            <div className="bg-white rounded-2xl border border-amber-200/90 p-5 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                    <div>
+                        <div className="flex items-center gap-2">
+                            <PackageCheck className="w-4 h-4 text-amber-600" />
+                            <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                                Stock de Cajones por Número — {monthNames[currentMonth.getMonth()]}{" "}
+                                {currentMonth.getFullYear()}
+                            </h2>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                            {stockView === "net"
+                                ? "Balance del mes por tamaño: Postura clasificada + Compras de huevos − Ventas realizadas"
+                                : "Total de cajones recolectados de tu granja clasificados por número en este mes"}
+                        </p>
+                    </div>
+
+                    <div className="inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200 text-xs self-start sm:self-auto">
+                        <button
+                            type="button"
+                            onClick={() => setStockView("net")}
+                            className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                                stockView === "net"
+                                    ? "bg-white text-slate-900 shadow-2xs"
+                                    : "text-slate-600 hover:text-slate-900"
+                            }`}
+                        >
+                            Stock Neto (Entradas − Ventas)
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setStockView("produced")}
+                            className={`px-3 py-1.5 rounded-lg font-bold transition-all cursor-pointer ${
+                                stockView === "produced"
+                                    ? "bg-amber-500 text-white shadow-2xs"
+                                    : "text-slate-600 hover:text-slate-900"
+                            }`}
+                        >
+                            Solo Postura Propia
+                        </button>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    {SIZES.map((s) => {
+                        const mainVal = activeSizeBucket?.[s.key] ?? 0;
+                        const prodVal = stockSummary?.monthlyBySize.produced[s.key] ?? 0;
+                        const purchVal = stockSummary?.monthlyBySize.purchased[s.key] ?? 0;
+                        const soldVal = stockSummary?.monthlyBySize.sold[s.key] ?? 0;
+                        const isNeg = stockView === "net" && mainVal < 0;
+
+                        return (
+                            <div
+                                key={s.key}
+                                className="rounded-xl border border-slate-200/90 bg-slate-50/50 p-3 flex flex-col justify-between gap-2"
+                            >
+                                <div className="flex items-center justify-between">
+                                    <span
+                                        className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${s.badgeClass}`}
+                                    >
+                                        {s.label}
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-slate-400">caj.</span>
+                                </div>
+                                <p
+                                    className={`text-xl font-black ${
+                                        isNeg
+                                            ? "text-rose-600"
+                                            : mainVal > 0
+                                            ? "text-slate-900"
+                                            : "text-slate-400"
+                                    }`}
+                                >
+                                    {mainVal > 0 && stockView === "net" ? "+" : ""}
+                                    {fmtBoxes(mainVal)}
+                                </p>
+                                <div className="text-[10px] text-slate-500 space-y-0.5 pt-1 border-t border-slate-200/70">
+                                    <div className="flex justify-between">
+                                        <span>Postura:</span>
+                                        <span className="font-bold text-amber-800">{fmtBoxes(prodVal)}</span>
+                                    </div>
+                                    {purchVal > 0 && (
+                                        <div className="flex justify-between">
+                                            <span>Compra:</span>
+                                            <span className="font-bold text-slate-700">{fmtBoxes(purchVal)}</span>
+                                        </div>
+                                    )}
+                                    <div className="flex justify-between">
+                                        <span>Ventas:</span>
+                                        <span className="font-bold text-emerald-700">{fmtBoxes(soldVal)}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
+
+                    {/* Total Cajones */}
+                    <div className="rounded-xl border-2 border-amber-300 bg-gradient-to-br from-amber-50 to-orange-50/60 p-3 flex flex-col justify-between gap-2">
+                        <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-extrabold uppercase text-amber-900">
+                                Total
+                            </span>
+                            <Layers className="w-3.5 h-3.5 text-amber-600" />
+                        </div>
+                        <p
+                            className={`text-xl font-black ${
+                                (activeSizeBucket?.totalBoxes ?? 0) < 0
+                                    ? "text-rose-600"
+                                    : "text-amber-950"
+                            }`}
+                        >
+                            {fmtBoxes(activeSizeBucket?.totalBoxes ?? 0)}
+                            <span className="text-xs font-bold text-amber-700 ml-1">caj.</span>
+                        </p>
+                        <div className="text-[10px] text-amber-900/80 space-y-0.5 pt-1 border-t border-amber-200/80">
+                            <div className="flex justify-between">
+                                <span>Clasificados:</span>
+                                <span className="font-bold">
+                                    {fmtBoxes(stockSummary?.monthlyBySize.produced.totalBoxes ?? 0)}
+                                </span>
+                            </div>
+                            {(stockSummary?.monthlyBySize.unclassifiedBoxes ?? 0) > 0 && (
+                                <div className="flex justify-between">
+                                    <span>Sin clasif.:</span>
+                                    <span className="font-bold">
+                                        {fmtBoxes(stockSummary?.monthlyBySize.unclassifiedBoxes ?? 0)}
+                                    </span>
+                                </div>
+                            )}
+                            <div className="flex justify-between">
+                                <span>Vendidos:</span>
+                                <span className="font-bold text-emerald-800">
+                                    {fmtBoxes(stockSummary?.monthlyBySize.sold.totalBoxes ?? 0)}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -471,7 +797,7 @@ export default function EggLayingPage() {
                                     return (
                                         <div
                                             key={`empty-${index}`}
-                                            className="min-h-[90px] sm:min-h-[110px] rounded-xl bg-slate-50/40 border border-transparent"
+                                            className="min-h-[100px] sm:min-h-[120px] rounded-xl bg-slate-50/40 border border-transparent"
                                         />
                                     );
                                 }
@@ -480,7 +806,6 @@ export default function EggLayingPage() {
                                 const records = recordsByDate[dateKey] || [];
                                 const hasData = records.length > 0;
 
-                                // Sums for the day
                                 const dayBoxes = records.reduce(
                                     (sum, r) => sum + (Number(r.boxes) || 0),
                                     0
@@ -489,10 +814,21 @@ export default function EggLayingPage() {
                                     (sum, r) => sum + (Number(r.cartons) || 0),
                                     0
                                 );
+                                const dayWaste = records.reduce(
+                                    (sum, r) =>
+                                        sum + (Number(r.brokenEggs) || 0) + (Number(r.lossEggs) || 0),
+                                    0
+                                );
+                                const daySizes = {
+                                    Extra: records.reduce((s, r) => s + (Number(r.Extra) || 0), 0),
+                                    N1: records.reduce((s, r) => s + (Number(r.N1) || 0), 0),
+                                    N2: records.reduce((s, r) => s + (Number(r.N2) || 0), 0),
+                                    N3: records.reduce((s, r) => s + (Number(r.N3) || 0), 0),
+                                    N4: records.reduce((s, r) => s + (Number(r.N4) || 0), 0),
+                                };
+                                const sizeChips = SIZES.filter((s) => daySizes[s.key] > 0);
                                 const dayEquivalentBoxes = dayBoxes + dayCartons / 12;
                                 const isCurrentDay = isToday(date);
-
-                                // First associated lot
                                 const lot = records[0]?.chicken;
 
                                 return (
@@ -500,7 +836,7 @@ export default function EggLayingPage() {
                                         key={dateKey}
                                         type="button"
                                         onClick={() => handleDayClick(date)}
-                                        className={`group relative min-h-[90px] sm:min-h-[110px] p-2 sm:p-2.5 rounded-xl text-left transition-all duration-200 flex flex-col justify-between border cursor-pointer hover:shadow-md hover:-translate-y-0.5 ${
+                                        className={`group relative min-h-[100px] sm:min-h-[120px] p-1.5 sm:p-2 rounded-xl text-left transition-all duration-200 flex flex-col justify-between border cursor-pointer hover:shadow-md hover:-translate-y-0.5 ${
                                             isCurrentDay
                                                 ? "bg-amber-50/70 border-amber-400 ring-2 ring-amber-400/30"
                                                 : hasData
@@ -508,7 +844,6 @@ export default function EggLayingPage() {
                                                 : "bg-slate-50/60 border-slate-200/70 hover:bg-white hover:border-slate-300"
                                         }`}
                                     >
-                                        {/* Day number & indicators */}
                                         <div className="flex items-center justify-between w-full">
                                             <span
                                                 className={`text-xs font-bold rounded-md px-1.5 py-0.5 ${
@@ -527,26 +862,45 @@ export default function EggLayingPage() {
                                             )}
                                         </div>
 
-                                        {/* Day Data Display */}
                                         {hasData ? (
                                             <div className="space-y-1 w-full pt-1">
-                                                {/* Main: Cajones en número grande / simple */}
-                                                <div className="bg-amber-50/80 border border-amber-200/60 rounded-lg px-1.5 py-1 text-center">
+                                                <div className="bg-amber-50/80 border border-amber-200/60 rounded-lg px-1 py-0.5 text-center">
                                                     <span className="text-xs sm:text-sm font-black text-amber-950 block leading-tight">
-                                                        {dayEquivalentBoxes % 1 === 0
-                                                            ? dayEquivalentBoxes
-                                                            : dayEquivalentBoxes.toFixed(2)}{" "}
+                                                        {fmtBoxes(dayEquivalentBoxes)}{" "}
                                                         <span className="text-[10px] font-bold text-amber-700">
                                                             caj.
                                                         </span>
                                                     </span>
-                                                    <span className="text-[9px] sm:text-[10px] font-semibold text-slate-500 block leading-tight">
+                                                    <span className="text-[9px] font-semibold text-slate-500 block leading-tight">
                                                         {dayBoxes}c · {dayCartons}b
                                                     </span>
                                                 </div>
 
-                                                {/* Lot badge if assigned */}
-                                                {lot && (
+                                                {sizeChips.length > 0 && (
+                                                    <div className="hidden sm:flex flex-wrap gap-0.5 justify-center">
+                                                        {sizeChips.slice(0, 3).map((s) => (
+                                                            <span
+                                                                key={s.key}
+                                                                className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-100 text-slate-700 border border-slate-200/80"
+                                                            >
+                                                                {s.short}:{fmtBoxes(daySizes[s.key])}
+                                                            </span>
+                                                        ))}
+                                                        {sizeChips.length > 3 && (
+                                                            <span className="text-[8px] font-bold text-slate-400">
+                                                                +{sizeChips.length - 3}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
+
+                                                {dayWaste > 0 && (
+                                                    <div className="truncate text-[9px] font-bold text-rose-700 bg-rose-50 border border-rose-200/80 rounded px-1 py-0.5 text-center">
+                                                        ⚠ {dayWaste} merma
+                                                    </div>
+                                                )}
+
+                                                {lot && dayWaste === 0 && (
                                                     <div className="truncate text-[9px] font-bold text-slate-600 bg-slate-100 rounded px-1 py-0.5 text-center flex items-center justify-center gap-0.5">
                                                         <Bird className="w-2.5 h-2.5 text-amber-600 shrink-0" />
                                                         <span className="truncate">
@@ -570,18 +924,131 @@ export default function EggLayingPage() {
                 )}
             </div>
 
-            {/* Modal for Day Collection Input */}
+            {/* NEW: Daily Stock & Losses Table */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-sm space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <div>
+                        <h2 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
+                            <ClipboardList className="w-4 h-4 text-amber-600" />
+                            <span>Registro Diario de Stock por Número y Pérdidas</span>
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                            Hacé clic en cualquier día para cargar o editar los cajones por número, huevos rotos y pérdida
+                        </p>
+                    </div>
+                </div>
+
+                {!stockSummary || stockSummary.dailyLog.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-400">
+                        Todavía no hay registros de postura, compras ni ventas en {monthNames[currentMonth.getMonth()]}.
+                    </div>
+                ) : (
+                    <div className="overflow-x-auto">
+                        <table className="w-full text-xs border-collapse">
+                            <thead>
+                                <tr className="border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500 bg-slate-50/80">
+                                    <th className="text-left py-2.5 px-3 font-bold rounded-tl-xl">Fecha</th>
+                                    <th className="text-center py-2.5 px-2 font-bold">Extra</th>
+                                    <th className="text-center py-2.5 px-2 font-bold">N° 1</th>
+                                    <th className="text-center py-2.5 px-2 font-bold">N° 2</th>
+                                    <th className="text-center py-2.5 px-2 font-bold">N° 3</th>
+                                    <th className="text-center py-2.5 px-2 font-bold">N° 4</th>
+                                    <th className="text-right py-2.5 px-2 font-bold text-amber-800">Postura</th>
+                                    <th className="text-right py-2.5 px-2 font-bold text-emerald-700">Vendidos</th>
+                                    <th className="text-right py-2.5 px-2 font-bold text-slate-800">Saldo Día</th>
+                                    <th className="text-right py-2.5 px-2 font-bold text-rose-600">Rotos</th>
+                                    <th className="text-right py-2.5 px-2 font-bold text-rose-700">Pérdida</th>
+                                    <th className="text-right py-2.5 px-3 font-bold text-rose-700 rounded-tr-xl">% Merma</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                                {stockSummary.dailyLog.map((row) => {
+                                    const [, m, d] = row.date.split("-");
+                                    const bucketToDisplay =
+                                        stockView === "net" ? row.netDay : row.produced;
+                                    const totalPosturaDia =
+                                        row.produced.totalBoxes + row.unclassifiedBoxes;
+
+                                    return (
+                                        <tr
+                                            key={row.date}
+                                            onClick={() => handleOpenByDateStr(row.date)}
+                                            className="hover:bg-amber-50/50 transition-colors cursor-pointer"
+                                        >
+                                            <td className="py-2.5 px-3 font-bold text-slate-800 whitespace-nowrap">
+                                                {d}/{m}
+                                            </td>
+                                            {SIZES.map((s) => {
+                                                const v = bucketToDisplay[s.key];
+                                                return (
+                                                    <td
+                                                        key={s.key}
+                                                        className={`py-2.5 px-2 text-center font-semibold ${
+                                                            v < 0
+                                                                ? "text-rose-600"
+                                                                : v > 0
+                                                                ? "text-slate-900"
+                                                                : "text-slate-300"
+                                                        }`}
+                                                    >
+                                                        {v !== 0 ? fmtBoxes(v) : "—"}
+                                                    </td>
+                                                );
+                                            })}
+                                            <td className="py-2.5 px-2 text-right font-bold text-amber-800 whitespace-nowrap">
+                                                {totalPosturaDia > 0 ? `${fmtBoxes(totalPosturaDia)} c.` : "—"}
+                                            </td>
+                                            <td className="py-2.5 px-2 text-right font-bold text-emerald-700 whitespace-nowrap">
+                                                {row.sold.totalBoxes > 0 ? `${fmtBoxes(row.sold.totalBoxes)} c.` : "—"}
+                                            </td>
+                                            <td
+                                                className={`py-2.5 px-2 text-right font-extrabold whitespace-nowrap ${
+                                                    row.netDay.totalBoxes < 0
+                                                        ? "text-rose-600"
+                                                        : row.netDay.totalBoxes > 0
+                                                        ? "text-slate-900"
+                                                        : "text-slate-400"
+                                                }`}
+                                            >
+                                                {row.netDay.totalBoxes > 0 ? "+" : ""}
+                                                {fmtBoxes(row.netDay.totalBoxes)} c.
+                                            </td>
+                                            <td className="py-2.5 px-2 text-right font-semibold text-rose-600">
+                                                {row.brokenEggs > 0 ? formatNumber(row.brokenEggs) : "—"}
+                                            </td>
+                                            <td className="py-2.5 px-2 text-right font-semibold text-rose-700">
+                                                {row.lossEggs > 0 ? formatNumber(row.lossEggs) : "—"}
+                                            </td>
+                                            <td className="py-2.5 px-3 text-right font-bold">
+                                                {row.totalWasteEggs > 0 ? (
+                                                    <span className="bg-rose-50 text-rose-700 border border-rose-200 px-1.5 py-0.5 rounded-md">
+                                                        {row.wastePercent.toFixed(1)}%
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-slate-300">—</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
+            {/* Modal for Day Collection, Sizes & Broken/Loss Input */}
             <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xl text-slate-900 sm:max-w-md">
+                <DialogContent className="bg-white border border-slate-200 rounded-2xl p-6 shadow-2xl text-slate-900 sm:max-w-lg max-h-[90vh] overflow-y-auto">
                     <DialogHeader className="space-y-1 pb-3 border-b border-slate-100">
                         <div className="flex items-center gap-1.5">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
-                                Carga de Postura Diaria
+                                Postura, Stock por Número y Merma
                             </span>
                         </div>
                         <DialogTitle className="text-xl font-['Playfair_Display'] font-semibold text-slate-900 flex items-center gap-2">
                             <CalendarIcon className="w-5 h-5 text-amber-600" />
-                            <span>
+                            <span className="capitalize">
                                 {selectedDate
                                     ? selectedDate.toLocaleDateString("es-AR", {
                                           weekday: "long",
@@ -593,7 +1060,7 @@ export default function EggLayingPage() {
                             </span>
                         </DialogTitle>
                         <p className="text-xs text-slate-500">
-                            Ingresá cuántos cajones y bandejas salieron este día (1 cajón = 12 bandejas)
+                            Cargá los cajones de cada tamaño (podés usar decimales como 0.5 o 1.25) y los huevos rotos / pérdida del día
                         </p>
                     </DialogHeader>
 
@@ -606,7 +1073,7 @@ export default function EggLayingPage() {
                                     Lote de Gallinas Correspondiente
                                 </span>
                                 <span className="text-[11px] font-normal text-slate-400">
-                                    (Identificación de origen)
+                                    (Opcional)
                                 </span>
                             </label>
 
@@ -620,7 +1087,7 @@ export default function EggLayingPage() {
                                 <select
                                     value={selectedChickenId}
                                     onChange={(e) => setSelectedChickenId(e.target.value)}
-                                    className="w-full h-11 px-3 border border-slate-200 rounded-xl bg-slate-50/60 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                                    className="w-full h-10 px-3 border border-slate-200 rounded-xl bg-slate-50/60 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500/20"
                                 >
                                     <option value="">Seleccionar lote (opcional / general)...</option>
                                     {activeLots.map((lot) => (
@@ -634,75 +1101,199 @@ export default function EggLayingPage() {
                             )}
                         </div>
 
-                        {/* 2. Inputs de Cajones y Bandejas */}
-                        <div className="grid grid-cols-2 gap-3">
-                            <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-slate-800 flex items-center gap-1">
+                        {/* 2. Mode Switcher: By Size vs General */}
+                        <div className="space-y-2.5">
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                                     <Layers className="w-3.5 h-3.5 text-amber-600" />
-                                    Cajones Enteros
-                                </label>
-                                <Input
-                                    type="number"
-                                    min="0"
-                                    step="1"
-                                    value={boxesInput}
-                                    onChange={(e) =>
-                                        setBoxesInput(
-                                            e.target.value === "" ? "" : parseInt(e.target.value) || 0
-                                        )
-                                    }
-                                    placeholder="0"
-                                    className="h-12 bg-white border-2 border-amber-300 text-slate-900 font-black text-lg rounded-xl px-3 text-center focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
-                                    autoFocus
-                                />
-                                <span className="text-[10px] text-slate-400 block text-center">
-                                    = 12 bandejas c/u
+                                    Cajones Recolectados (Buenos)
                                 </span>
+                                <div className="inline-flex p-0.5 bg-slate-100 rounded-lg border border-slate-200 text-[11px]">
+                                    <button
+                                        type="button"
+                                        onClick={() => setInputMode("bySize")}
+                                        className={`px-2 py-1 rounded-md font-bold transition cursor-pointer ${
+                                            inputMode === "bySize"
+                                                ? "bg-white text-amber-900 shadow-2xs"
+                                                : "text-slate-500"
+                                        }`}
+                                    >
+                                        Por Número
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setInputMode("general")}
+                                        className={`px-2 py-1 rounded-md font-bold transition cursor-pointer ${
+                                            inputMode === "general"
+                                                ? "bg-white text-amber-900 shadow-2xs"
+                                                : "text-slate-500"
+                                        }`}
+                                    >
+                                        Sin Clasificar
+                                    </button>
+                                </div>
                             </div>
 
-                            <div className="space-y-1.5">
-                                <label className="text-xs font-bold text-slate-800 flex items-center gap-1">
-                                    <Egg className="w-3.5 h-3.5 text-amber-600" />
-                                    Bandejas (Maples)
-                                </label>
-                                <Input
-                                    type="number"
-                                    min="0"
-                                    max="11"
-                                    step="1"
-                                    value={cartonsInput}
-                                    onChange={(e) =>
-                                        setCartonsInput(
-                                            e.target.value === "" ? "" : parseInt(e.target.value) || 0
-                                        )
-                                    }
-                                    placeholder="0"
-                                    className="h-12 bg-white border-2 border-amber-300 text-slate-900 font-black text-lg rounded-xl px-3 text-center focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
-                                />
-                                <span className="text-[10px] text-slate-400 block text-center">
-                                    = 30 huevos c/u
-                                </span>
-                            </div>
+                            {inputMode === "bySize" ? (
+                                <div className="grid grid-cols-5 gap-2">
+                                    {SIZES.map((s) => (
+                                        <div key={s.key} className="space-y-1 text-center">
+                                            <label className="text-[11px] font-extrabold text-slate-700 block">
+                                                {s.label}
+                                            </label>
+                                            <Input
+                                                type="number"
+                                                min="0"
+                                                step="0.25"
+                                                value={sizeInputs[s.key]}
+                                                onChange={(e) =>
+                                                    setSizeInputs((prev) => ({
+                                                        ...prev,
+                                                        [s.key]: e.target.value,
+                                                    }))
+                                                }
+                                                placeholder="0"
+                                                className="h-11 bg-white border-2 border-amber-300 text-slate-900 font-black text-base rounded-xl px-1 text-center focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+                                            />
+                                            <span className="text-[9px] text-slate-400 block">caj.</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div className="space-y-1">
+                                        <label className="text-xs font-bold text-slate-800">
+                                            Cajones Enteros
+                                        </label>
+                                        <Input
+                                            type="number"
+                                            min="0"
+                                            step="1"
+                                            value={boxesInput}
+                                            onChange={(e) =>
+                                                setBoxesInput(
+                                                    e.target.value === "" ? "" : parseInt(e.target.value) || 0
+                                                )
+                                            }
+                                            placeholder="0"
+                                            className="h-11 bg-white border-2 border-amber-300 text-slate-900 font-black text-lg rounded-xl px-3 text-center"
+                                        />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <label className="text-xs font-bold text-slate-800">
+                                            Bandejas (Maples)
+                                        </label>
+                                        <Input
+                                            type="number"
+                                            min="0"
+                                            max="11"
+                                            step="1"
+                                            value={cartonsInput}
+                                            onChange={(e) =>
+                                                setCartonsInput(
+                                                    e.target.value === "" ? "" : parseInt(e.target.value) || 0
+                                                )
+                                            }
+                                            placeholder="0"
+                                            className="h-11 bg-white border-2 border-amber-300 text-slate-900 font-black text-lg rounded-xl px-3 text-center"
+                                        />
+                                    </div>
+                                </div>
+                            )}
                         </div>
 
-                        {/* 3. Cálculo en vivo del día: Equivalencia en Cajones simples */}
-                        <div className="bg-gradient-to-br from-amber-50 to-orange-50 border border-amber-200 rounded-xl p-3.5 space-y-2 text-xs">
+                        {/* 3. Huevos Rotos y Pérdida */}
+                        <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3.5 space-y-3">
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-rose-900 flex items-center gap-1.5">
+                                    <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                                    Huevos Rotos y Pérdida (Merma)
+                                </span>
+                                {modalTotals.totalWaste > 0 && (
+                                    <span className="text-[11px] font-extrabold bg-rose-100 text-rose-800 px-2 py-0.5 rounded-md">
+                                        {modalTotals.wastePercent.toFixed(1)}% merma
+                                    </span>
+                                )}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                                <div className="space-y-1">
+                                    <label className="text-[11px] font-bold text-rose-800 block">
+                                        Huevos Rotos (unidades)
+                                    </label>
+                                    <Input
+                                        type="number"
+                                        min="0"
+                                        step="1"
+                                        value={brokenEggsInput}
+                                        onChange={(e) => setBrokenEggsInput(e.target.value)}
+                                        placeholder="0"
+                                        className="h-10 bg-white border border-rose-300 text-slate-900 font-bold text-sm rounded-xl px-3 text-center focus:border-rose-500"
+                                    />
+                                    <span className="text-[10px] text-rose-700/80 block text-center">
+                                        {modalTotals.broken > 0
+                                            ? `= ${(modalTotals.broken / 30).toFixed(1)} bandejas`
+                                            : "Cascados / rajados"}
+                                    </span>
+                                </div>
+
+                                <div className="space-y-1">
+                                    <label className="text-[11px] font-bold text-rose-800 block">
+                                        Pérdida / Descarte (unidades)
+                                    </label>
+                                    <Input
+                                        type="number"
+                                        min="0"
+                                        step="1"
+                                        value={lossEggsInput}
+                                        onChange={(e) => setLossEggsInput(e.target.value)}
+                                        placeholder="0"
+                                        className="h-10 bg-white border border-rose-300 text-slate-900 font-bold text-sm rounded-xl px-3 text-center focus:border-rose-500"
+                                    />
+                                    <span className="text-[10px] text-rose-700/80 block text-center">
+                                        {modalTotals.loss > 0
+                                            ? `= ${(modalTotals.loss / 30).toFixed(1)} bandejas`
+                                            : "Descartados / perdidos"}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <Input
+                                type="text"
+                                value={notesInput}
+                                onChange={(e) => setNotesInput(e.target.value)}
+                                placeholder="Nota opcional (ej: se cayó 1 maple, cáscara fina...)"
+                                className="h-9 bg-white border border-rose-200 text-slate-800 text-xs rounded-xl px-3"
+                            />
+                        </div>
+
+                        {/* 4. Resumen en vivo */}
+                        <div className="bg-gradient-to-br from-amber-50 to-orange-50 border border-amber-200 rounded-xl p-3.5 space-y-1.5 text-xs">
                             <div className="flex justify-between items-center">
                                 <span className="font-semibold text-slate-600">
-                                    Equivalente Total en Cajones:
+                                    Total Buenos del Día:
                                 </span>
                                 <span className="text-base font-black text-amber-950">
-                                    {modalTotalBoxes.toFixed(2)}{" "}
+                                    {modalTotals.totalBoxes.toFixed(2)}{" "}
                                     <span className="text-xs font-bold text-amber-700">cajones</span>
                                 </span>
                             </div>
 
                             <div className="flex justify-between items-center text-[11px] text-slate-500 pt-1 border-t border-amber-200/60">
-                                <span>Total de Huevos Recolectados:</span>
+                                <span>Equivalencia:</span>
                                 <span className="font-bold text-slate-800">
-                                    {formatNumber(modalTotalEggs)} huevos ({modalBoxes * 12 + modalCartons} bandejas)
+                                    {formatNumber(modalTotals.totalEggs)} huevos ({modalTotals.boxes}c · {modalTotals.cartons}b)
                                 </span>
                             </div>
+
+                            {modalTotals.totalWaste > 0 && (
+                                <div className="flex justify-between items-center text-[11px] text-rose-700 pt-1 border-t border-amber-200/60">
+                                    <span>Total Rotos + Pérdida:</span>
+                                    <span className="font-extrabold">
+                                        {formatNumber(modalTotals.totalWaste)} huevos ({(modalTotals.totalWaste / 30).toFixed(1)} maples · {modalTotals.wastePercent.toFixed(1)}%)
+                                    </span>
+                                </div>
+                            )}
 
                             {estimatedLayingRate !== null && (
                                 <div className="flex justify-between items-center text-[11px] pt-1 border-t border-amber-200/60">
@@ -746,7 +1337,7 @@ export default function EggLayingPage() {
                                 disabled={isSubmitting}
                                 className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl h-11 shadow-sm transition active:scale-95 cursor-pointer disabled:opacity-50"
                             >
-                                {isSubmitting ? "Guardando..." : "Guardar Recolección"}
+                                {isSubmitting ? "Guardando..." : "Guardar Postura"}
                             </Button>
                         </div>
                     </form>
