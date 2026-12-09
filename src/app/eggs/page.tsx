@@ -119,7 +119,11 @@ export default function EggLayingPage() {
     const [stockView, setStockView] = useState<"net" | "produced">("net");
 
     const activeLots = useMemo(() => {
-        return chickens.filter((c) => c.hasArrived !== false);
+        return chickens.filter((c) => c.hasArrived === true);
+    }, [chickens]);
+
+    const pendingLotsCount = useMemo(() => {
+        return chickens.filter((c) => c.hasArrived === false).length;
     }, [chickens]);
 
     // Modal state for editing a day's collection
@@ -279,7 +283,8 @@ export default function EggLayingPage() {
             setEditingRecordId(first.id);
             setBoxesInput(first.boxes);
             setCartonsInput(first.cartons);
-            setSelectedChickenId(first.chickenId || "");
+            const isLotActive = activeLots.some((l) => l.id === first.chickenId);
+            setSelectedChickenId(isLotActive && first.chickenId ? first.chickenId : "");
 
             const ex = Number(first.Extra) || 0;
             const n1 = Number(first.N1) || 0;
@@ -1162,6 +1167,11 @@ export default function EggLayingPage() {
                                         </option>
                                     ))}
                                 </select>
+                            )}
+                            {pendingLotsCount > 0 && (
+                                <p className="text-[10px] text-amber-700 font-medium">
+                                    ⏳ {pendingLotsCount} {pendingLotsCount === 1 ? "lote 'Por llegar' oculto" : "lotes 'Por llegar' ocultos"} hasta que ingresen a la granja.
+                                </p>
                             )}
                         </div>
 

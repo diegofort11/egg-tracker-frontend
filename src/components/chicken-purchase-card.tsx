@@ -451,14 +451,16 @@ export function ChickenPurchaseCard({ chicken, onDelete, onRefresh }: ChickenCar
                 </div>
 
                 {hasArrived && (
-                    <button
+                    <Button
                         type="button"
+                        variant="outline"
                         onClick={() => handleToggleArrival(false)}
                         disabled={isUpdatingArrival}
-                        className="text-[11px] text-slate-400 hover:text-amber-800 text-center hover:underline cursor-pointer pt-0.5"
+                        className="w-full bg-slate-50 hover:bg-amber-50 text-slate-600 hover:text-amber-900 border-slate-200 hover:border-amber-300 rounded-xl font-semibold text-xs h-8 flex items-center justify-center gap-1.5 cursor-pointer transition"
                     >
-                        ¿No llegaron todavía? Cambiar a "Por llegar a la granja"
-                    </button>
+                        <Truck className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Marcar como "Por llegar a la granja"</span>
+                    </Button>
                 )}
             </div>
         </motion.div>
