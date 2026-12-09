@@ -132,6 +132,13 @@ export default function EggLayingPage() {
     const [selectedDate, setSelectedDate] = useState<Date | null>(null);
     const [selectedChickenId, setSelectedChickenId] = useState<string>("");
 
+    // Auto-select the only active lot whenever the modal is open and only 1 lot is in farm
+    useEffect(() => {
+        if (open && activeLots.length === 1 && !selectedChickenId) {
+            setSelectedChickenId(activeLots[0].id);
+        }
+    }, [open, activeLots, selectedChickenId]);
+
     // Step 1: Total raw collected (sin clasificar)
     const [boxesInput, setBoxesInput] = useState<number | "">(0);
     const [cartonsInput, setCartonsInput] = useState<number | "">(0);
@@ -284,7 +291,13 @@ export default function EggLayingPage() {
             setBoxesInput(first.boxes);
             setCartonsInput(first.cartons);
             const isLotActive = activeLots.some((l) => l.id === first.chickenId);
-            setSelectedChickenId(isLotActive && first.chickenId ? first.chickenId : "");
+            setSelectedChickenId(
+                isLotActive && first.chickenId
+                    ? first.chickenId
+                    : activeLots.length === 1
+                    ? activeLots[0].id
+                    : ""
+            );
 
             const ex = Number(first.Extra) || 0;
             const n1 = Number(first.N1) || 0;
@@ -446,7 +459,9 @@ export default function EggLayingPage() {
                 brokenEggs: modalTotals.brokenEggs,
                 lossEggs: modalTotals.lossEggs,
                 notes: notesInput.trim() || undefined,
-                chickenId: selectedChickenId || undefined,
+                chickenId:
+                    selectedChickenId ||
+                    (activeLots.length === 1 ? activeLots[0].id : undefined),
             });
 
             toast.success(
@@ -1141,9 +1156,15 @@ export default function EggLayingPage() {
                                     <Bird className="w-3.5 h-3.5 text-amber-600" />
                                     Lote de Gallinas Correspondiente
                                 </span>
-                                <span className="text-[11px] font-normal text-slate-400">
-                                    (Opcional)
-                                </span>
+                                {activeLots.length === 1 ? (
+                                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                                        ✓ Predeterminado
+                                    </span>
+                                ) : (
+                                    <span className="text-[11px] font-normal text-slate-400">
+                                        (Opcional)
+                                    </span>
+                                )}
                             </label>
 
                             {activeLots.length === 0 ? (
@@ -1151,6 +1172,15 @@ export default function EggLayingPage() {
                                     {chickens.length > 0
                                         ? "Los lotes registrados aún no llegaron a la granja ('Por llegar'). Podés cargar igual la postura general."
                                         : "No tenés lotes de gallinas creados aún. Podés cargar igual la recolección general."}
+                                </div>
+                            ) : activeLots.length === 1 ? (
+                                <div className="w-full h-10 px-3 border border-emerald-300 rounded-xl bg-emerald-50/50 text-xs font-bold text-slate-800 flex items-center justify-between">
+                                    <span className="truncate flex items-center gap-1.5">
+                                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                        {activeLots[0].purchaseNumber ? `Lote N° ${activeLots[0].purchaseNumber} - ` : ""}
+                                        {activeLots[0].supplier ? `${activeLots[0].supplier} - ` : ""}
+                                        {formatNumber(activeLots[0].amount)} aves en granja
+                                    </span>
                                 </div>
                             ) : (
                                 <select

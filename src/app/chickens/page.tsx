@@ -87,6 +87,12 @@ export default function ChickensPage() {
         return chickens.filter((c) => c.hasArrived !== false);
     }, [chickens]);
 
+    useEffect(() => {
+        if (arrivedChickens.length === 1) {
+            setSelectedChickenId(arrivedChickens[0].id);
+        }
+    }, [arrivedChickens]);
+
     const pendingChickens = useMemo(() => {
         return chickens.filter((c) => c.hasArrived === false);
     }, [chickens]);
@@ -299,7 +305,7 @@ export default function ChickensPage() {
                             </div>
                         )}
 
-                        {chickens.length > 0 && (
+                        {arrivedChickens.length > 0 && (
                             <div className="bg-rose-50/50 p-4 rounded-xl border border-rose-200/70 space-y-2">
                                 <p className="text-xs font-bold text-rose-800 uppercase tracking-wider">
                                     Registrar Bajas en un Lote
@@ -309,8 +315,10 @@ export default function ChickensPage() {
                                     onChange={(e) => setSelectedChickenId(e.target.value || null)}
                                     className="w-full h-10 px-3 border border-rose-200 rounded-xl bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
                                 >
-                                    <option value="">Seleccionar lote correspondiente...</option>
-                                    {chickens.map((chicken) => (
+                                    {arrivedChickens.length > 1 && (
+                                        <option value="">Seleccionar lote correspondiente...</option>
+                                    )}
+                                    {arrivedChickens.map((chicken) => (
                                         <option key={chicken.id} value={chicken.id}>
                                             {chicken.purchaseNumber ? `Lote #${chicken.purchaseNumber} - ` : ""}
                                             {chicken.supplier ? `${chicken.supplier} - ` : ""}
